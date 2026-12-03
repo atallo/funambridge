@@ -55,9 +55,23 @@ Otras cabeceras que envía funambridge: `User-Agent`, `Accept: application/json`
 y `X-request-id: <uuid hex>`.
 
 La cookie `PLC` ("no cerrar sesión") ya no la entrega el login web de O2 en
-noviembre de 2026 ◐. Aun así, `system/information` dice
-`sapi.login.persistent-login-cookie.enabled: true`: queda como pista sin
-investigar para conseguir sesiones largas.
+noviembre de 2026 ◐, aunque `system/information` dice
+`sapi.login.persistent-login-cookie.enabled: true`. Investigado (3‑dic‑2026):
+
+- En el código de la web, la casilla **«Recordarme»** (`login.rememberMe`) solo
+  existe en el **login alternativo con contraseña** de O2, y solo si
+  `persistent-login-cookie` está activado: añade `rememberme=true` a
+  `POST /sapi/login?action=login` o `POST /sapi/login/otp/generate`
+  (`login=…&password=…&rememberme=true`) ◐ (visto en el código, no probado).
+- El login por Telefónica (`/sapi/oauth/pkce/authorize`, §3) no tiene esa opción.
+  Añadiendo `rememberme=true` a `/sapi/oauth/pkce/authorize` y a
+  `/sapi/login/oauth`, el login funciona igual pero **no** se recibe `PLC` ✔:
+  solo `JSESSIONID` (`Max-Age=86400`, renovada en cada respuesta) y
+  `validationKey`.
+
+Con el keepalive, las sesiones del login por SMS han durado 44,7 h y 66 h y han
+caído de golpe por la mañana (10:12 y 10:28), con el keepalive respondiendo bien
+5 minutos antes ✔ (dos casos; falta ver si hay un patrón).
 
 ### 2.2 Rotación de la `validationKey` (SEC-1003) ✔
 
