@@ -10,5 +10,5 @@ services:
     volumes:
       - ./data:/data        # config.yaml (se crea desde el panel), log, certificados
     environment:
-      - TZ=Europe/Madrid
+      - TZ=Europe/Madrid     # opcional: solo decide en qué hora se escribe el log
     # La imagen ya trae su healthcheck ("/funambridge health"); no hace falta otro.

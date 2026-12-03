@@ -61,7 +61,7 @@ func when(ms int64) string {
 	if ms <= 0 {
 		return "?"
 	}
-	return time.UnixMilli(ms).Format("2006-01-02 15:04")
+	return time.UnixMilli(ms).Format("2006-01-02 15:04 -07:00")
 }
 
 func digest(ctx context.Context, c *sapi.Client, id string, keep io.Writer) (int64, string, error) {

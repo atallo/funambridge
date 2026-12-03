@@ -39,6 +39,10 @@ go build -o funambridge ./cmd/funambridge
 ./funambridge --config config.yaml serve          # http://0.0.0.0:9000 (panel en /_admin/)
 ```
 
+`TZ` es opcional: solo decide en qué hora se escribe el log (cada línea lleva
+además su diferencia con UTC, p. ej. `+01:00`); el panel muestra todas las horas
+en la zona horaria de tu navegador.
+
 La imagen trae su propio healthcheck (`/funambridge health`). **Si vienes de la
 0.x**: tu `config.yaml` vale tal cual (no hay que volver a iniciar sesión), pero
 quita del `compose.yaml` un `healthcheck` que llame a `python`: la imagen nueva

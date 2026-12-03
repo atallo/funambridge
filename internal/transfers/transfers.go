@@ -47,7 +47,7 @@ type View struct {
 	Seconds float64 `json:"seconds"`
 	Speed   float64 `json:"speed"` // bytes/s
 	Result  string  `json:"result,omitempty"`
-	Ended   string  `json:"ended,omitempty"`
+	Ended   int64   `json:"ended,omitempty"` // ms since epoch
 }
 
 type Tracker struct {
@@ -118,7 +118,7 @@ func (tr *Tracker) Finish(t *T, err error) {
 		tr.totals.downFail++
 	}
 	v := view(t, t.end)
-	v.Ended = t.end.Format("15:04:05")
+	v.Ended = t.end.UnixMilli()
 	tr.recent = append([]View{v}, tr.recent...)
 	if len(tr.recent) > 60 {
 		tr.recent = tr.recent[:60]

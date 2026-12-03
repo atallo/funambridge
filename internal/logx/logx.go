@@ -27,7 +27,7 @@ func (l Level) String() string {
 
 type Line struct {
 	N     int64  `json:"n"`
-	Time  string `json:"t"`
+	TS    int64  `json:"ts"` // ms since epoch: the panel shows it in the browser's time zone
 	Level string `json:"level"`
 	Text  string `json:"text"`
 }
@@ -96,7 +96,8 @@ func logf(l Level, comp, format string, a ...any) {
 		text = comp + ": " + text
 	}
 	now := time.Now()
-	stamp := now.Format("2006-01-02 15:04:05.000")
+	// the UTC offset makes every line unambiguous whatever TZ the container has
+	stamp := now.Format("2006-01-02 15:04:05.000 -07:00")
 	line := fmt.Sprintf("%s %s %s\n", stamp, l, text)
 	mu.Lock()
 	if l >= consoleLv {
@@ -107,7 +108,7 @@ func logf(l Level, comp, format string, a ...any) {
 	}
 	if l >= Info {
 		seq++
-		ln := Line{N: seq, Time: now.Format("02/01 15:04:05"), Level: l.String(), Text: text}
+		ln := Line{N: seq, TS: now.UnixMilli(), Level: l.String(), Text: text}
 		if len(ring) < ringSize {
 			ring = append(ring, ln)
 		} else {

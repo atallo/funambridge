@@ -150,10 +150,10 @@ func (r *Registry) CacheOverview() []store.CacheView {
 func (r *Registry) StartKeepalive() {
 	mins := r.Cfg.KeepaliveMinutes
 	if mins <= 0 {
-		klog.Infof("keepalive desactivado (keepalive_minutes: 0)")
+		klog.Infof("desactivado (keepalive_minutes: 0)")
 		return
 	}
-	klog.Infof("keepalive: ping a O2 cada %d min por cuenta", mins)
+	klog.Infof("ping a O2 cada %d min por cuenta", mins)
 	go func() {
 		t := time.NewTicker(time.Duration(mins) * time.Minute)
 		defer t.Stop()

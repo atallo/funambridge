@@ -80,6 +80,13 @@ function o2copy(id){var t=document.getElementById(id);t.focus();t.select();
 function fbEsc(s){return String(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 function fbHuman(n){n=Number(n||0);var u=['B','KB','MB','GB','TB'],i=0;while(n>=1024&&i<u.length-1){n/=1024;i++;}return (i?n.toFixed(1):n)+' '+u[i];}
 function fbDate(v){v=Number(v||0);if(!v)return '';if(v<1e11)v*=1000;return new Date(v).toLocaleString();}
+// times come from the server as ms since epoch and are shown in the browser's time zone
+function fb2(n){return (n<10?'0':'')+n;}
+function fbHM(ms){if(!ms)return '';var d=new Date(Number(ms));return fb2(d.getDate())+'/'+fb2(d.getMonth()+1)+' '+fb2(d.getHours())+':'+fb2(d.getMinutes());}
+function fbHMS(ms){if(!ms)return '';var d=new Date(Number(ms));return fb2(d.getHours())+':'+fb2(d.getMinutes())+':'+fb2(d.getSeconds());}
+function fbDHMS(ms){if(!ms)return '';var d=new Date(Number(ms));return fb2(d.getDate())+'/'+fb2(d.getMonth()+1)+' '+fbHMS(ms);}
+document.addEventListener('DOMContentLoaded',function(){document.querySelectorAll('[data-ts]').forEach(function(e){
+ var s=fbHM(e.getAttribute('data-ts'));if(e.hasAttribute('data-ts-title'))e.title=e.getAttribute('data-ts-title')+s;else e.textContent=s;});});
 </script></head><body>
 <div class="wrap">
  <div class="top">
@@ -154,8 +161,8 @@ function fbDate(v){v=Number(v||0);if(!v)return '';if(v<1e11)v*=1000;return new D
      <td>
       {{if .HasAuth}}<span class="tag ok">sesión</span>{{else}}<span class="tag bad">sin sesión</span>{{end}}
       {{if .ReadOnly}}<div class="mt"><span class="tag bad" title="Esta sesión no es de este dispositivo: O2 rechazará las subidas.">solo lectura · renueva la sesión</span></div>{{end}}
-      {{if .AliveFail}}<div class="mt"><span class="tag bad" title="O2 rechazó la sesión el {{.AliveFail}}">caducada · renueva la sesión</span></div>
-      {{else if .AliveOK}}<div class="muted small mt" title="El proxy hace una petición cada pocos minutos para que O2 no cierre la sesión por inactividad">viva · comprobada {{.AliveOK}}</div>{{end}}
+      {{if .AliveFail}}<div class="mt"><span class="tag bad" data-ts="{{.AliveFail}}" data-ts-title="O2 rechazó la sesión el ">caducada · renueva la sesión</span></div>
+      {{else if .AliveOK}}<div class="muted small mt" title="El proxy hace una petición cada pocos minutos para que O2 no cierre la sesión por inactividad">viva · comprobada <span data-ts="{{.AliveOK}}"></span></div>{{end}}
      </td>
      <td>
       <div class="acts">
@@ -245,7 +252,7 @@ function fbDate(v){v=Number(v||0);if(!v)return '';if(v<1e11)v*=1000;return new D
    document.getElementById('tx-sum').textContent='Subidas: '+d.up_ok+' bien, '+d.up_fail+' con error · Descargas: '+d.down_ok+' bien, '+d.down_fail+' con error · Paralelismo: '+
     (d.max_up?d.max_up+' subidas':'subidas sin límite')+', '+(d.max_down?d.max_down+' descargas':'descargas sin límite');
    document.getElementById('tx-recent').innerHTML=(d.recent||[]).map(function(t){
-    var ok=t.result==='ok';return '<tr><td class="small">'+t.ended+'</td><td class="mono small">'+fbEsc(t.path)+'<div class="muted small">'+t.kind+'</div></td><td class="small">'+fbHuman(t.size)+
+    var ok=t.result==='ok';return '<tr><td class="small">'+fbHMS(t.ended)+'</td><td class="mono small">'+fbEsc(t.path)+'<div class="muted small">'+t.kind+'</div></td><td class="small">'+fbHuman(t.size)+
     (t.seconds>0&&ok?' · '+fbHuman(t.size/t.seconds)+'/s':'')+'</td><td>'+(ok?'<span class="tag ok">ok</span>':'<span class="tag bad">'+fbEsc(t.result)+'</span>')+'</td></tr>';}).join('');}
   function poll(){if(document.hidden)return;fetch('/_admin/transfers.json').then(function(r){return r.json();}).then(render).catch(function(){});}
   poll();setInterval(poll,2000);
@@ -275,7 +282,7 @@ function fbDate(v){v=Number(v||0);if(!v)return '';if(v<1e11)v*=1000;return new D
     note=document.getElementById('fb-ex-note'),cr=document.getElementById('fb-ex-crumbs');
    if(!d.ok){var hint={'session':' — la sesión ha caducado: usa «Renovar sesión».','noauth':' — añade una sesión a la cuenta.','upstream':' — error de O2; reinténtalo en un rato.'}[d.kind]||'';
     st.className='tag bad exstat';st.textContent='✗ '+(d.error||'error')+hint;tbl.style.display='none';note.textContent='';return;}
-   var p=d.path||'',s='✓ Credenciales válidas · comprobado a las '+d.checked;
+   var p=d.path||'',s='✓ Credenciales válidas · comprobado a las '+fbHMS(d.checked);
    if(d.storage&&d.storage.quota){s+=' · usado '+fbHuman(d.storage.used)+' de '+fbHuman(d.storage.quota);if(d.storage.trash)s+=' (+ '+fbHuman(d.storage.trash)+' en la papelera)';}
    st.className='tag ok exstat';st.textContent=s;
    var parts=p?p.split('/'):[],h='<a href="#" data-p="">raíz</a>',acc='';
@@ -325,7 +332,7 @@ function fbDate(v){v=Number(v||0);if(!v)return '';if(v<1e11)v*=1000;return new D
  <script>
  (function(){var after=0,lines=[],box=document.getElementById('log-box'),warn=document.getElementById('log-warn');
   function draw(){var html=lines.filter(function(l){return !warn.checked||l.level==='WARNING'||l.level==='ERROR';}).map(function(l){
-    var c=l.level==='WARNING'?'w':(l.level==='ERROR'?'e':'');return '<div class="'+c+'"><span class="t">'+l.t+'</span> '+fbEsc(l.text)+'</div>';}).join('');
+    var c=l.level==='WARNING'?'w':(l.level==='ERROR'?'e':'');return '<div class="'+c+'"><span class="t">'+fbDHMS(l.ts)+'</span> '+fbEsc(l.text)+'</div>';}).join('');
    box.innerHTML=html;if(document.getElementById('log-follow').checked)box.scrollTop=box.scrollHeight;}
   window.fbLogPoll=function(){var d=document.getElementById('fb-log');if(!d.open||document.hidden)return;
    fetch('/_admin/logs.json?after='+after).then(function(r){return r.json();}).then(function(n){if(!n.length)return;

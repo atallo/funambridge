@@ -38,8 +38,8 @@ type accView struct {
 	Pass      string
 	HasAuth   bool
 	ReadOnly  bool
-	AliveOK   string
-	AliveFail string
+	AliveOK   int64 // ms since epoch (formatted by the browser)
+	AliveFail int64
 	Cache     int
 }
 
@@ -86,8 +86,6 @@ func writeJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func hm(t time.Time) string { return t.Format("02/01 15:04") }
-
 func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	cfg := s.R.Cfg
@@ -107,9 +105,9 @@ func (s *Server) page(w http.ResponseWriter, r *http.Request) {
 		v.PhoneDig = strings.TrimPrefix(a.Phone(), "+34")
 		al := s.R.Alive(a)
 		if !al.Fail.IsZero() {
-			v.AliveFail = hm(al.Fail)
+			v.AliveFail = al.Fail.UnixMilli()
 		} else if !al.OK.IsZero() {
-			v.AliveOK = hm(al.OK)
+			v.AliveOK = al.OK.UnixMilli()
 		}
 		d.Accounts = append(d.Accounts, v)
 	}
@@ -174,7 +172,7 @@ func (s *Server) browse(w http.ResponseWriter, r *http.Request) {
 		files = append(files, map[string]any{"name": m.Name, "size": m.Size, "modified": m.Modified})
 	}
 	res := map[string]any{"ok": true, "path": pth, "folders": subs, "files": files,
-		"total_files": len(ms), "checked": time.Now().Format("15:04:05"), "limits": c.Limits(ctx),
+		"total_files": len(ms), "checked": time.Now().UnixMilli(), "limits": c.Limits(ctx),
 		"fingerprint": sapi.FingerprintName()}
 	if st, err := c.Storage(ctx); err == nil {
 		res["storage"] = st
