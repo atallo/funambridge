@@ -317,3 +317,38 @@ func TestUploadsAreGenericByDefault(t *testing.T) {
 		t.Fatalf("con upload_as_media un .jpg se sube como foto: %v", m.o2.Calls)
 	}
 }
+
+// 5-Dec-2026 incident, end to end: many uploads into a folder O2 lists slowly
+// and with a lag must all be visible and readable afterwards.
+func TestUploadsDuringSlowLaggingListing(t *testing.T) {
+	e := setup(t, nil)
+	pool := e.o2.Mkdir(e.o2.Root, "pool")
+	for i := 0; i < 20; i++ {
+		e.o2.Put(pool, fmt.Sprintf("%d.bucket.3", i), []byte("viejo"), 1)
+	}
+	e.o2.ListDelay = 300 * time.Millisecond
+	e.o2.ListLag = 5 * time.Second
+	var wg sync.WaitGroup
+	data := map[string][]byte{}
+	for i := 100; i < 112; i++ {
+		data[fmt.Sprintf("%d.bucket.3", i)] = rnd(2000 + i)
+	}
+	for n, b := range data {
+		wg.Add(1)
+		go func(n string, b []byte) {
+			defer wg.Done()
+			e.expect(201, "PUT", "/pool/"+n, b)
+		}(n, b)
+	}
+	wg.Wait()
+	list := string(e.expect(207, "PROPFIND", "/pool/", nil, "Depth", "1"))
+	for n, b := range data {
+		if !strings.Contains(list, n) {
+			t.Fatalf("%s no aparece en el listado", n)
+		}
+		e.expect(207, "PROPFIND", "/pool/"+n, nil, "Depth", "0")
+		if got := e.expect(200, "GET", "/pool/"+n, nil); !bytes.Equal(got, b) {
+			t.Fatalf("%s: contenido distinto", n)
+		}
+	}
+}

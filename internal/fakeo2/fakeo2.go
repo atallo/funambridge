@@ -50,7 +50,9 @@ type Server struct {
 	activeUploads int
 	MaxConcurrent int
 	UploadDelay   time.Duration
-	StallAfter    int64 // downloads stop sending after this many bytes (0 = off)
+	StallAfter    int64         // downloads stop sending after this many bytes (0 = off)
+	ListDelay     time.Duration // folder listings take this long
+	ListLag       time.Duration // items created less than this ago are not listed yet
 }
 
 func New() *Server {
@@ -196,6 +198,12 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		s.Mu.Unlock()
 		ok(w, map[string]any{})
 	case r.URL.Path == "/sapi/media" && action == "get":
+		s.Mu.Lock()
+		delay := s.ListDelay
+		s.Mu.Unlock()
+		if delay > 0 && r.URL.Query().Get("folderid") != "" {
+			time.Sleep(delay)
+		}
 		s.mediaGet(w, r)
 	case r.URL.Path == "/sapi/media" && action == "softdelete":
 		s.Mu.Lock()
@@ -302,8 +310,9 @@ func (s *Server) mediaGet(w http.ResponseWriter, r *http.Request) {
 	}
 	folder := r.URL.Query().Get("folderid")
 	var ids []string
+	cutoff := time.Now().Add(-s.ListLag).UnixMilli()
 	for id, it := range s.Items {
-		if it.Folder == folder && !it.Deleted {
+		if it.Folder == folder && !it.Deleted && (s.ListLag == 0 || it.Created <= cutoff) {
 			ids = append(ids, id)
 		}
 	}

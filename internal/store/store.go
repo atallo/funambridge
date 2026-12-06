@@ -56,12 +56,15 @@ type Store struct {
 	Spool   string // dir for PUT bodies
 	Cache   *Cache // write cache (nil / ttl 0 = off)
 
-	treeMu sync.Mutex
-	tree   *tree
+	treeMu    sync.Mutex
+	tree      *tree
+	treeStale bool
+	made      []madeFolder // folders created by us recently (see folders())
+	mkMu      sync.Mutex   // serializes folder creation
 
-	idxMu sync.Mutex
-	idx   map[string]map[string]*Entry // folder id -> name -> entry
-	idxAt map[string]time.Time
+	idxMu   sync.Mutex
+	idx     map[string]map[string]*Entry // folder id -> name -> entry
+	loading map[string]*idxLoad          // indexes being read from O2
 
 	putLocks [64]sync.Mutex
 
@@ -75,25 +78,32 @@ type Store struct {
 
 func New(c *sapi.Client, account string, tr *transfers.Tracker, spool string, cache *Cache) *Store {
 	return &Store{C: c, Account: account, Tr: tr, Spool: spool, Cache: cache,
-		idx: map[string]map[string]*Entry{}, idxAt: map[string]time.Time{}, settling: map[string]chan struct{}{}}
+		idx: map[string]map[string]*Entry{}, loading: map[string]*idxLoad{}, settling: map[string]chan struct{}{}}
 }
 
 // ---- folder tree -----------------------------------------------------------
+//
+// The tree is read from O2 once and then kept in sync with our own changes
+// (folders we create or delete). It is only re-read when explicitly
+// invalidated (renaming a folder, the panel's explorer). A re-read never
+// forgets folders we created moments ago that O2's listing may not show yet.
 
 type tree struct {
 	root string
 	kids map[string]map[string]string // parent id -> name -> id
 	name map[string]string            // id -> name
 	par  map[string]string            // id -> parent id
-	at   time.Time
 }
 
-const treeTTL = 3 * time.Minute
+type madeFolder struct {
+	parent, name, id string
+	at               time.Time
+}
 
 func (s *Store) folders(ctx context.Context) (*tree, error) {
 	s.treeMu.Lock()
 	defer s.treeMu.Unlock()
-	if s.tree != nil && time.Since(s.tree.at) < treeTTL {
+	if s.tree != nil && !s.treeStale {
 		return s.tree, nil
 	}
 	root, err := s.C.RootID(ctx)
@@ -109,14 +119,26 @@ func (s *Store) folders(ctx context.Context) (*tree, error) {
 		return nil, err
 	}
 	t := &tree{root: root, kids: map[string]map[string]string{}, name: map[string]string{},
-		par: map[string]string{}, at: time.Now()}
+		par: map[string]string{}}
 	for _, f := range all {
 		if f.ID == root {
 			continue
 		}
 		t.add(f.ParentID, f.Name, f.ID)
 	}
-	s.tree = t
+	// folders we created in the last minutes may not be in the listing yet
+	keep := s.made[:0]
+	for _, m := range s.made {
+		if time.Since(m.at) > 10*time.Minute {
+			continue
+		}
+		keep = append(keep, m)
+		if _, ok := t.kids[m.parent][m.name]; !ok {
+			t.add(m.parent, m.name, m.id)
+		}
+	}
+	s.made = keep
+	s.tree, s.treeStale = t, false
 	return t, nil
 }
 
@@ -140,21 +162,10 @@ func (t *tree) remove(id string) {
 	delete(t.par, id)
 }
 
-func (s *Store) treeAge() time.Duration {
-	s.treeMu.Lock()
-	defer s.treeMu.Unlock()
-	if s.tree == nil {
-		return 0
-	}
-	return time.Since(s.tree.at)
-}
-
-// InvalidateTree forces a re-read of the folders on next use.
+// InvalidateTree makes the next use re-read the folders from O2.
 func (s *Store) InvalidateTree() {
 	s.treeMu.Lock()
-	if s.tree != nil {
-		s.tree.at = time.Time{}
-	}
+	s.treeStale = true
 	s.treeMu.Unlock()
 }
 
@@ -176,51 +187,54 @@ func (s *Store) Dir(ctx context.Context, p string, create bool) (string, error) 
 		return "", err
 	}
 	cur := t.root
-	reloaded := false
 	for _, part := range split(p) {
 		s.treeMu.Lock()
-		id, ok := t.kids[cur][part]
+		id, ok := s.tree.kids[cur][part]
 		s.treeMu.Unlock()
-		if !ok && !reloaded && (create || s.treeAge() > 30*time.Second) {
-			// it may exist already (created outside the proxy since the tree was
-			// read): re-read before creating a second folder with that name or
-			// answering "not found"
-			reloaded = true
-			s.InvalidateTree()
-			if t, err = s.folders(ctx); err != nil {
-				return "", err
-			}
-			s.treeMu.Lock()
-			id, ok = t.kids[cur][part]
-			s.treeMu.Unlock()
-		}
 		if !ok {
 			if !create {
 				return "", nil
 			}
-			id, err = s.C.CreateFolder(ctx, cur, part)
-			if err != nil {
+			if id, err = s.mkdirOne(ctx, cur, part); err != nil {
 				return "", err
 			}
-			s.treeMu.Lock()
-			t.add(cur, part, id)
-			s.treeMu.Unlock()
 		}
 		cur = id
 	}
 	return cur, nil
 }
 
+// mkdirOne creates one folder (once, even if several uploads ask for it at
+// the same moment) and records it in the tree.
+func (s *Store) mkdirOne(ctx context.Context, parent, name string) (string, error) {
+	s.mkMu.Lock()
+	defer s.mkMu.Unlock()
+	s.treeMu.Lock()
+	id, ok := s.tree.kids[parent][name]
+	s.treeMu.Unlock()
+	if ok { // another request created it while we waited
+		return id, nil
+	}
+	id, err := s.C.CreateFolder(ctx, parent, name)
+	if err != nil {
+		return "", err
+	}
+	s.treeMu.Lock()
+	s.tree.add(parent, name, id)
+	s.made = append(s.made, madeFolder{parent, name, id, time.Now()})
+	s.treeMu.Unlock()
+	return id, nil
+}
+
 // SubDirs lists the sub-folder names of a folder.
 func (s *Store) SubDirs(ctx context.Context, fid string) ([]string, error) {
-	t, err := s.folders(ctx)
-	if err != nil {
+	if _, err := s.folders(ctx); err != nil {
 		return nil, err
 	}
 	s.treeMu.Lock()
 	defer s.treeMu.Unlock()
-	out := make([]string, 0, len(t.kids[fid]))
-	for n := range t.kids[fid] {
+	out := make([]string, 0, len(s.tree.kids[fid]))
+	for n := range s.tree.kids[fid] {
 		out = append(out, n)
 	}
 	sort.Strings(out)
@@ -228,6 +242,19 @@ func (s *Store) SubDirs(ctx context.Context, fid string) ([]string, error) {
 }
 
 // ---- per-folder file index --------------------------------------------------
+//
+// A folder's index is read from O2 once (the first time it is needed) and
+// then kept in sync with our own uploads/deletes; it is never re-read on its
+// own. While it is being read, changes we make to that folder are recorded
+// and applied on top of the listing, so a file uploaded during the read is
+// never lost (O2's listing can lag a few seconds behind an upload).
+
+type idxLoad struct {
+	done  chan struct{}
+	err   error
+	extra map[string]*Entry // set while loading
+	gone  map[string]bool   // dropped while loading
+}
 
 func (s *Store) index(ctx context.Context, fid string) (map[string]*Entry, error) {
 	s.idxMu.Lock()
@@ -235,9 +262,30 @@ func (s *Store) index(ctx context.Context, fid string) (map[string]*Entry, error
 		s.idxMu.Unlock()
 		return ix, nil
 	}
+	if ld := s.loading[fid]; ld != nil { // someone is already reading it: wait
+		s.idxMu.Unlock()
+		select {
+		case <-ld.done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		if ld.err != nil {
+			return nil, ld.err
+		}
+		return s.index(ctx, fid)
+	}
+	ld := &idxLoad{done: make(chan struct{}), extra: map[string]*Entry{}, gone: map[string]bool{}}
+	s.loading[fid] = ld
 	s.idxMu.Unlock()
+
 	ms, err := s.C.ListMedia(ctx, fid)
+
+	s.idxMu.Lock()
+	defer s.idxMu.Unlock()
+	delete(s.loading, fid)
+	defer close(ld.done)
 	if err != nil {
+		ld.err = err
 		return nil, err
 	}
 	ix := map[string]*Entry{}
@@ -255,34 +303,17 @@ func (s *Store) index(ctx context.Context, fid string) (map[string]*Entry, error
 		}
 		ix[m.Name] = e
 	}
-	s.idxMu.Lock()
-	defer s.idxMu.Unlock()
-	if cur, ok := s.idx[fid]; ok {
-		return cur, nil
+	for n := range ld.gone {
+		delete(ix, n)
+	}
+	for n, e := range ld.extra {
+		if prev := ix[n]; prev != nil && prev.ID != e.ID {
+			e.Dups = append(e.Dups, prev.ID)
+		}
+		ix[n] = e
 	}
 	s.idx[fid] = ix
-	s.idxAt[fid] = time.Now()
 	return ix, nil
-}
-
-// lookupForWrite is lookup that, before treating a name as new, re-reads a
-// folder index older than 10 minutes: a file created outside the proxy since
-// then must be overwritten, not duplicated.
-func (s *Store) lookupForWrite(ctx context.Context, fid, name string) (*Entry, error) {
-	e, err := s.lookup(ctx, fid, name)
-	if err != nil || e != nil {
-		return e, err
-	}
-	s.idxMu.Lock()
-	stale := time.Since(s.idxAt[fid]) > 10*time.Minute
-	if stale {
-		delete(s.idx, fid)
-	}
-	s.idxMu.Unlock()
-	if !stale {
-		return nil, nil
-	}
-	return s.lookup(ctx, fid, name)
 }
 
 func (s *Store) lookup(ctx context.Context, fid, name string) (*Entry, error) {
@@ -305,6 +336,9 @@ func (s *Store) setEntry(fid string, e *Entry) {
 	defer s.idxMu.Unlock()
 	if ix, ok := s.idx[fid]; ok {
 		ix[e.Name] = e
+	} else if ld := s.loading[fid]; ld != nil {
+		ld.extra[e.Name] = e
+		delete(ld.gone, e.Name)
 	}
 }
 
@@ -313,6 +347,9 @@ func (s *Store) dropEntry(fid, name string) {
 	defer s.idxMu.Unlock()
 	if ix, ok := s.idx[fid]; ok {
 		delete(ix, name)
+	} else if ld := s.loading[fid]; ld != nil {
+		ld.gone[name] = true
+		delete(ld.extra, name)
 	}
 }
 
@@ -478,7 +515,7 @@ func (s *Store) Put(ctx context.Context, p string, sp *Spool, mod time.Time, t *
 	mu.Lock()
 	defer mu.Unlock()
 	s.Cache.Drop(strings.Join(parts, "/")) // never serve the previous version
-	old, err := s.lookupForWrite(ctx, fid, name)
+	old, err := s.lookup(ctx, fid, name)
 	if err != nil {
 		return nil, err
 	}
@@ -583,6 +620,13 @@ func (s *Store) Delete(ctx context.Context, p string) error {
 		s.treeMu.Lock()
 		if s.tree != nil {
 			s.tree.remove(in.FolderID)
+			keep := s.made[:0] // forget folders of ours that no longer exist
+			for _, m := range s.made {
+				if _, ok := s.tree.name[m.id]; ok {
+					keep = append(keep, m)
+				}
+			}
+			s.made = keep
 		}
 		s.treeMu.Unlock()
 		return nil
@@ -704,10 +748,8 @@ func (s *Store) Copy(ctx context.Context, from, to string) error {
 	if err != nil {
 		return err
 	}
-	if id == "" { // O2 did not say: re-read that folder
-		s.idxMu.Lock()
-		delete(s.idx, dst)
-		s.idxMu.Unlock()
+	if id == "" { // O2 did not say which id: the copy shows up after a restart
+		log.Warnf("O2 copió '%s' en '%s' sin devolver su id", from, to)
 		return nil
 	}
 	now := time.Now().UnixMilli()

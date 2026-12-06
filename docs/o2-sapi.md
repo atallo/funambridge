@@ -422,7 +422,7 @@ Versión 1.x (Go):
 
 | WebDAV | SAPI |
 |---|---|
-| `PROPFIND` | carpetas: `folder?action=get` (el árbol entero en una llamada, cacheado 3 min y releído si falta algo); ficheros: `media?action=get&folderid=…` (una vez por carpeta, luego índice en memoria); cuota: `get-storage-space` (caché de 60 s) |
+| `PROPFIND` | carpetas: `folder?action=get` (el árbol entero en una llamada, una vez; luego se mantiene con los cambios del propio proxy); ficheros: `media?action=get&folderid=…` (una vez por carpeta, luego índice en memoria; lo que se sube mientras se lee una carpeta no se pierde, aunque el listado de O2 tarde unos segundos en mostrarlo); cuota: `get-storage-space` (caché de 60 s) |
 | `HEAD` | solo el índice, sin llamar a O2 |
 | `GET` (con o sin `Range`) | lo recién subido, desde la caché de escritura durante `cache_seconds`; si no, y el fichero aún se valida, espera (`get-validation-status`); `media?action=get` (URL, caché de 20 min) + `GET <url>` con `Range` absoluto, en streaming (se corta si O2 pasa 60 s sin enviar nada) |
 | `PUT` | protocolo a) de 5.5: sobrescribe con `"id"` el fichero existente, reanuda cortes (hasta 8 intentos), retira el fichero a medias si falla; borra copias de más con el mismo nombre; sigue la validación |
